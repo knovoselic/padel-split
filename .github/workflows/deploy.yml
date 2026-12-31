@@ -38,10 +38,11 @@ jobs:
               process.exit(1);
             }
             const bad = Object.values(p.courts).filter((c) =>
-              !(c.morning > 0 && c.peak > 0 && c.weekend_morning > 0 && c.weekend_peak > 0)
+              !(c.morning > 0 && c.peak > 0 && c.weekend_morning > 0 && c.weekend_peak > 0 &&
+                /^([01]\d|2[0-3]):[0-5]\d$/.test(c.peak_start || ""))
             );
             if (bad.length) {
-              console.error("prices.json has courts without valid weekday/weekend prices");
+              console.error("prices.json has courts without valid weekday/weekend prices or peak_start");
               process.exit(1);
             }
             console.log(`prices.json: fetched_days=${p.fetched_days}, generated_at=${p.generated_at}`);

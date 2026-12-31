@@ -2,7 +2,7 @@
 
 Mala web aplikacija (PWA) koja računa koliko svatko treba platiti za padel teren — uzimajući u obzir:
 
-- cijenu terena koja ovisi o **danu** (radni dan/vikend), **doba dana** i **terenu** (zatvoreni/vanjski) — vikendom je uvijek puna cijena,
+- cijenu terena koja ovisi o **danu** (radni dan/vikend), **doba dana** i **terenu** (zatvoreni/vanjski) — vikendom je uvijek puna cijena, a granica jeftine/skupe tarife (`peak_start`) računa se iz Playtomic podataka i proratira se za termine koji je prelaze,
 - trajanje termina (60/90/120 min),
 - tko ima **PassSport** karticu (prvih 60 min njegovog udjela je besplatno).
 

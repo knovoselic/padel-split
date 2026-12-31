@@ -60,6 +60,18 @@ function median(arr) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+function timeToMin(hhmm) {
+  const [h, m] = String(hhmm).split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function formatHHMM(min) {
+  min = ((Math.round(min) % 1440) + 1440) % 1440;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
 function clubToday() {
   const fmt = new Intl.DateTimeFormat("en-CA", {
     timeZone: config.timezone, year: "numeric", month: "2-digit", day: "2-digit",
@@ -148,9 +160,11 @@ async function main() {
   const existing = readExistingPrices();
 
   // Collect all slots (per court) across multiple days, split by weekday/weekend
-  const buckets = {}; // resource_id -> { morning, peak, weekend_morning, weekend_peak }
+  const buckets = {}; // resource_id -> { morning, peak, weekend_morning, weekend_peak, weekdaySlots }
   for (const c of config.courts) {
-    buckets[c.id] = { morning: [], peak: [], weekend_morning: [], weekend_peak: [] };
+    buckets[c.id] = {
+      morning: [], peak: [], weekend_morning: [], weekend_peak: [], weekdaySlots: [],
+    };
   }
 
   let fetched = 0;
@@ -183,6 +197,13 @@ async function main() {
         } else if (local.hhmm >= PEAK_SAMPLE_START) {
           (weekend ? b.weekend_peak : b.peak).push(rate);
         }
+        if (!weekend) {
+          b.weekdaySlots.push({
+            startMin: timeToMin(local.hhmm),
+            duration: Number(slot.duration),
+            rate,
+          });
+        }
       }
     }
   }
@@ -196,7 +217,9 @@ async function main() {
 
   const courts = {};
   for (const c of config.courts) {
-    const b = buckets[c.id] || { morning: [], peak: [], weekend_morning: [], weekend_peak: [] };
+    const b = buckets[c.id] || {
+      morning: [], peak: [], weekend_morning: [], weekend_peak: [], weekdaySlots: [],
+    };
     const prev = existing?.courts?.[c.id];
     const morning = median(b.morning) ?? prev?.morning ?? 20;
     const peak = median(b.peak) ?? prev?.peak ?? (c.indoor ? 28 : 24);
@@ -210,6 +233,29 @@ async function main() {
     if (b.weekend_morning.length === 0 || b.weekend_peak.length === 0) {
       console.warn(`${c.name}: incomplete weekend samples, using peak rate`);
     }
+
+    // Playtomic prorates weekday slots that span the morning→peak switch:
+    // price = (morning * (B - start) + peak * (end - B)) / 60, so any slot with
+    // an intermediate rate implies B. Take the median across all such slots so
+    // the app follows Playtomic automatically if the switch time moves.
+    let peakStart = null;
+    if (peak > morning + 0.01) {
+      const implied = [];
+      for (const slot of b.weekdaySlots) {
+        if (!(slot.rate > morning + 0.01 && slot.rate < peak - 0.01)) continue;
+        const boundary = slot.startMin + slot.duration * (peak - slot.rate) / (peak - morning);
+        if (Number.isFinite(boundary)) implied.push(boundary);
+      }
+      if (implied.length) {
+        peakStart = formatHHMM(median(implied));
+        console.log(`${c.name}: derived transition boundary ${peakStart} (${implied.length} mixed slots)`);
+      }
+    }
+    if (!peakStart) {
+      peakStart = prev?.peak_start || "14:30";
+      console.warn(`${c.name}: no mixed slots to derive transition, kept ${peakStart}`);
+    }
+
     courts[c.id] = {
       name: c.name,
       indoor: c.indoor,
@@ -217,10 +263,12 @@ async function main() {
       peak: Math.round(peak * 100) / 100,
       weekend_morning: Math.round(weekendMorning * 100) / 100,
       weekend_peak: Math.round(weekendPeak * 100) / 100,
+      peak_start: peakStart,
     };
     console.log(
       `${c.name}: weekday morning ${courts[c.id].morning} €/h, peak ${courts[c.id].peak} €/h ` +
-      `(${b.morning.length}/${b.peak.length} samples); weekend ${courts[c.id].weekend_morning}/${courts[c.id].weekend_peak} €/h ` +
+      `(${b.morning.length}/${b.peak.length} samples), transition ${peakStart}; weekend ` +
+      `${courts[c.id].weekend_morning}/${courts[c.id].weekend_peak} €/h ` +
       `(${b.weekend_morning.length}/${b.weekend_peak.length} samples)`
     );
   }
