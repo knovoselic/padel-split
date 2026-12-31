@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-31T12:58:50.502Z",
+  "generated_at": "2026-12-31T13:06:28.663Z",
   "currency": "EUR",
   "tenant_id": "bc8f5a13-1afa-4c94-90fa-a0116bcf7de9",
   "fetched_days": 9,
-  "fetched_slots": 1738,
+  "fetched_slots": 1753,
   "courts": {
     "5774c0ff-bb9f-4113-852f-aac4167ac4e7": {
       "name": "Teren 1",

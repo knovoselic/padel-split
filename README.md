@@ -6,13 +6,13 @@ Mala web aplikacija (PWA) koja računa koliko svatko treba platiti za padel tere
 - trajanje termina (60/90/120 min),
 - tko ima **PassSport** karticu (prvih 60 min njegovog udjela je besplatno).
 
-Aplikacija je **potpuno statična** i deploya se besplatno na **GitHub Pages**. Cijene se ne dohvaćaju u runtime-u; **GitHub Action** ih povuče s javnog Playtomic endpointa i ubaci u `public/prices.json` tijekom builda/deploya (plus tjedni cron za osvježavanje).
+Aplikacija je **potpuno statična** i deploya se besplatno na **GitHub Pages**. Cijene se ne dohvaćaju u runtime-u; tjedni scheduled job s domaćeg poslužitelja ih povuče s javnog Playtomic endpointa i commita `public/prices.json`, a **GitHub Action** na svaki push validira cijene i deploya app. GitHub-hosted runneri ne mogu dohvatiti Playtomic jer CloudFront WAF blokira njihove IP adrese.
 
 ## Deploy na GitHub Pages
 
 1. Pushaj repo na GitHub.
 2. U repo postavkama otvori **Settings → Pages** i pod **Source** odaberi **GitHub Actions**.
-3. Workflow (`.github/workflows/deploy.yml`) se pokreće automatski na svaki push (i tjedno radi osvježavanja cijena) te objavi app na:
+3. Workflow (`.github/workflows/deploy.yml`) se pokreće automatski na svaki push te objavi app na:
    `https://<tvoj-user>.github.io/<repo>/`
 
 Nakon deploya otvori taj URL na mobitelu i dodaj „Add to Home Screen" (PWA).

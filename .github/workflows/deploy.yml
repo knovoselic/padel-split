@@ -3,9 +3,6 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
-  schedule:
-    # Weekly refresh of court prices (Monday 04:00 UTC)
-    - cron: "0 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -30,8 +27,23 @@ jobs:
         with:
           node-version: 20
 
-      - name: Fetch current prices
-        run: node scripts/fetch-prices.js
+      # Playtomic's CloudFront WAF blocks GitHub-hosted runner IPs, so prices
+      # are refreshed from a residential host and committed to public/prices.json.
+      - name: Validate prices
+        run: |
+          node -e '
+            const p = require("./public/prices.json");
+            if (!(p.fetched_days > 0) || !p.generated_at || !p.courts) {
+              console.error("prices.json has no real fetched data");
+              process.exit(1);
+            }
+            const bad = Object.values(p.courts).filter((c) => !(c.morning > 0 && c.peak > 0));
+            if (bad.length) {
+              console.error("prices.json has courts without valid prices");
+              process.exit(1);
+            }
+            console.log(`prices.json: fetched_days=${p.fetched_days}, generated_at=${p.generated_at}`);
+          '
 
       - name: Generate versioned service worker
         run: node scripts/build-sw.js
