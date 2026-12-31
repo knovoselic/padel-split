@@ -380,9 +380,35 @@ async function init() {
   bindEvents();
   setupInstallCard();
 
+  setupZoomGuards();
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   }
+}
+
+// ---------- Mobile zoom guards (fallback for browsers without touch-action) ----------
+function setupZoomGuards() {
+  let lastTouchEnd = 0;
+  document.addEventListener("touchend", (e) => {
+    const now = Date.now();
+    const tag = e.target && e.target.tagName;
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (now - lastTouchEnd <= 300 && !typing) {
+      e.preventDefault();
+    }
+    lastTouchEnd = now;
+  }, { passive: false });
+  document.addEventListener("dblclick", (e) => e.preventDefault());
 }
 
 // ---------- Price freshness ----------
