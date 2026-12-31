@@ -88,7 +88,10 @@ function fetchAvailability(date) {
       let data = "";
       res.on("data", (c) => (data += c));
       res.on("end", () => {
-        if (res.statusCode !== 200) return reject(new Error("HTTP " + res.statusCode));
+        if (res.statusCode !== 200) {
+          const snippet = data.replace(/\s+/g, " ").trim().slice(0, 160);
+          return reject(new Error(`HTTP ${res.statusCode}${snippet ? ": " + snippet : ""}`));
+        }
         try {
           const parsed = JSON.parse(data);
           resolve(Array.isArray(parsed) ? parsed : []);
@@ -136,6 +139,7 @@ async function main() {
 
   let fetched = 0;
   let samples = 0;
+  const errors = [];
   for (let i = 0; i < DAYS_TO_FETCH; i++) {
     const date = datePlus(i);
     let data;
@@ -143,6 +147,7 @@ async function main() {
       data = await fetchDay(date);
     } catch (e) {
       console.warn(`Skipping ${date}: ${e.message}`);
+      errors.push(`${date}: ${e.message}`);
       continue;
     }
     fetched++;
@@ -163,7 +168,7 @@ async function main() {
   }
 
   if (fetched === 0) {
-    throw new Error("no successful responses from Playtomic");
+    throw new Error(`no successful responses from Playtomic (${errors[0] || "no data"})`);
   }
   if (samples === 0) {
     throw new Error(`Playtomic returned no usable price slots across ${fetched} day(s)`);
@@ -204,6 +209,10 @@ async function main() {
 main().catch((e) => {
   // Never publish fallback prices with a fresh timestamp: keep the existing
   // prices.json and fail so the stale fetch is visible.
-  console.error(`Price fetch failed: ${e.message}`);
+  const msg = `Price fetch failed: ${e.message}`;
+  if (process.env.GITHUB_ACTIONS === "true") {
+    console.log(`::error::${msg}`);
+  }
+  console.error(msg);
   process.exit(1);
 });
