@@ -56,4 +56,4 @@ server.js                # lokalni dev server (nije potreban u produkciji)
 
 ## Napomena
 
-Koristi se javni, nedokumentirani Playtomic endpoint koji se može promijeniti bez najave. Ako cijene prestanu raditi, provjeri `scripts/fetch-prices.js` ili ručno upiši cijenu u appu.
+Koristi se javni, nedokumentirani Playtomic endpoint koji se može promijeniti bez najave. CloudFront odbija zahtjeve bez browser `Sec-Fetch-*` headera (HTTP 403), pa ih `scripts/fetch-prices.js` šalje, pretvara UTC vrijeme termina u vremensku zonu kluba i prekida build ako ne dobije nijednu stvarnu cijenu (umjesto da tiho upiše fallback vrijednosti). Ako cijene prestanu raditi, provjeri `scripts/fetch-prices.js` ili ručno upiši cijenu u appu.

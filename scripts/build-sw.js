@@ -1,6 +1,9 @@
 // Generates public/sw.js with a unique cache name per build.
-// This guarantees that every deployed version gets fresh cached assets.
+// The cache name is a content hash of the deployed assets (including
+// prices.json), so a scheduled price refresh busts the PWA cache even when the
+// git commit did not change.
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -23,7 +26,6 @@ function walk(dir, base = "") {
   return entries;
 }
 
-const buildId = process.env.GITHUB_SHA?.slice(0, 7) || Date.now().toString(36);
 const files = walk(PUBLIC_DIR)
   .filter((f) => {
     if (f === "sw.js" || f === "sw.template.js") return false;
@@ -34,9 +36,18 @@ const files = walk(PUBLIC_DIR)
     }
     return true;
   })
-  .map((f) => `./${f.replace(/\\/g, "/")}`);
+  .sort();
 
-const assets = ["./", ...files.sort()];
+const hash = crypto.createHash("sha256");
+for (const f of files) {
+  hash.update(f);
+  hash.update("\0");
+  hash.update(fs.readFileSync(path.join(PUBLIC_DIR, f)));
+  hash.update("\0");
+}
+const buildId = hash.digest("hex").slice(0, 10);
+
+const assets = ["./", ...files.map((f) => `./${f.replace(/\\/g, "/")}`)];
 
 let sw = fs.readFileSync(TEMPLATE, "utf8");
 sw = sw.replace(/__BUILD_ID__/g, buildId);

@@ -1,4 +1,4 @@
-const CACHE = "padelsplit-mvnxfcjm";
+const CACHE = "padelsplit-df86941413";
 const ASSETS = [
   "./",
   "./app.js",

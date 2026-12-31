@@ -10,6 +10,27 @@ const config = require("../config");
 const MORNING_END = "12:00";
 const PEAK_START = "13:30";
 const DAYS_TO_FETCH = 9; // today + the next few days (merged for full coverage)
+const ATTEMPTS_PER_DAY = 3;
+const RETRY_DELAY_MS = 2000;
+
+// Playtomic's CloudFront distribution rejects requests without browser
+// Sec-Fetch-* headers (HTTP 403). These are required for the availability
+// endpoint.
+const HEADERS = {
+  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Accept": "application/json, text/plain, */*",
+  "Accept-Language": "en-US,en;q=0.9",
+  "Sec-Fetch-Mode": "cors",
+  "Sec-Fetch-Site": "same-origin",
+  "Sec-Fetch-Dest": "empty",
+};
+
+const localTimeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: config.timezone,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
 
 function parsePrice(str) {
   if (typeof str !== "string") return null;
@@ -43,6 +64,18 @@ function datePlus(days) {
   return dt.toISOString().slice(0, 10);
 }
 
+// Playtomic returns start_date/start_time in UTC; the app classifies prices by
+// the club's local time.
+function localHHMM(utcDate, utcTime) {
+  const dt = new Date(`${utcDate}T${utcTime}Z`);
+  if (Number.isNaN(dt.getTime())) return null;
+  return localTimeFmt.format(dt);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function fetchAvailability(date) {
   const q = new URLSearchParams({
     tenant_id: config.tenantId,
@@ -51,12 +84,17 @@ function fetchAvailability(date) {
   });
   const url = `https://playtomic.com/api/clubs/availability?${q.toString()}`;
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { Accept: "application/json", "User-Agent": "PadelSplit/1.0" } }, (res) => {
+    const req = https.get(url, { headers: HEADERS }, (res) => {
       let data = "";
       res.on("data", (c) => (data += c));
       res.on("end", () => {
         if (res.statusCode !== 200) return reject(new Error("HTTP " + res.statusCode));
-        try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+        try {
+          const parsed = JSON.parse(data);
+          resolve(Array.isArray(parsed) ? parsed : []);
+        } catch (e) {
+          reject(new Error("invalid JSON: " + e.message));
+        }
       });
     });
     req.on("error", reject);
@@ -64,39 +102,82 @@ function fetchAvailability(date) {
   });
 }
 
+async function fetchDay(date) {
+  let lastErr;
+  for (let attempt = 1; attempt <= ATTEMPTS_PER_DAY; attempt++) {
+    try {
+      return await fetchAvailability(date);
+    } catch (e) {
+      lastErr = e;
+      if (attempt < ATTEMPTS_PER_DAY) {
+        console.warn(`Fetch ${date} attempt ${attempt} failed: ${e.message}; retrying`);
+        await sleep(RETRY_DELAY_MS * attempt);
+      }
+    }
+  }
+  throw lastErr;
+}
+
+function readExistingPrices() {
+  const target = path.join(__dirname, "..", "public", "prices.json");
+  try {
+    return JSON.parse(fs.readFileSync(target, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
+  const existing = readExistingPrices();
+
   // Collect all slots (per court) across multiple days
   const buckets = {}; // resource_id -> { morning: [], peak: [] }
   for (const c of config.courts) buckets[c.id] = { morning: [], peak: [] };
 
   let fetched = 0;
+  let samples = 0;
   for (let i = 0; i < DAYS_TO_FETCH; i++) {
     const date = datePlus(i);
     let data;
     try {
-      data = await fetchAvailability(date);
+      data = await fetchDay(date);
     } catch (e) {
-      continue; // skip dates that fail / have no data
+      console.warn(`Skipping ${date}: ${e.message}`);
+      continue;
     }
     fetched++;
     for (const entry of data) {
       const b = buckets[entry.resource_id];
       if (!b) continue;
+      const startDate = entry.start_date || date;
       for (const slot of entry.slots || []) {
-        const t = slot.start_time.slice(0, 5);
+        const t = localHHMM(startDate, slot.start_time);
+        if (!t) continue;
         const rate = slotRate(slot);
         if (rate == null) continue;
-        if (t < MORNING_END) b.morning.push(rate);
+        samples++;
+        if (t <= MORNING_END) b.morning.push(rate);
         else if (t >= PEAK_START) b.peak.push(rate);
       }
     }
   }
 
+  if (fetched === 0) {
+    throw new Error("no successful responses from Playtomic");
+  }
+  if (samples === 0) {
+    throw new Error(`Playtomic returned no usable price slots across ${fetched} day(s)`);
+  }
+
   const courts = {};
   for (const c of config.courts) {
     const b = buckets[c.id] || { morning: [], peak: [] };
-    const morning = median(b.morning) ?? 20;
-    const peak = median(b.peak) ?? (c.indoor ? 28 : 24);
+    const prev = existing?.courts?.[c.id];
+    const morning = median(b.morning) ?? prev?.morning ?? 20;
+    const peak = median(b.peak) ?? prev?.peak ?? (c.indoor ? 28 : 24);
+    if (b.morning.length === 0 || b.peak.length === 0) {
+      console.warn(`${c.name}: incomplete samples, kept previous/default rates`);
+    }
     courts[c.id] = {
       name: c.name,
       indoor: c.indoor,
@@ -111,21 +192,18 @@ async function main() {
     currency: config.currency,
     tenant_id: config.tenantId,
     fetched_days: fetched,
+    fetched_slots: samples,
     courts,
   };
 
   const target = path.join(__dirname, "..", "public", "prices.json");
   fs.writeFileSync(target, JSON.stringify(out, null, 2) + "\n");
-  console.log(`\nWritten: ${target}`);
+  console.log(`\nWritten: ${target} (${fetched}/${DAYS_TO_FETCH} days, ${samples} slots)`);
 }
 
 main().catch((e) => {
-  // Don't fail the deploy: keep the existing prices.json if the fetch failed
-  const target = path.join(__dirname, "..", "public", "prices.json");
-  if (fs.existsSync(target)) {
-    console.warn(`Warning: fetch failed (${e.message}) — keeping existing prices.json.`);
-    process.exit(0);
-  }
-  console.error("Price fetch failed and no existing prices.json:", e.message);
+  // Never publish fallback prices with a fresh timestamp: keep the existing
+  // prices.json and fail so the stale fetch is visible.
+  console.error(`Price fetch failed: ${e.message}`);
   process.exit(1);
 });
