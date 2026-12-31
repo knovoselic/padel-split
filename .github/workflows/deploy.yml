@@ -37,9 +37,11 @@ jobs:
               console.error("prices.json has no real fetched data");
               process.exit(1);
             }
-            const bad = Object.values(p.courts).filter((c) => !(c.morning > 0 && c.peak > 0));
+            const bad = Object.values(p.courts).filter((c) =>
+              !(c.morning > 0 && c.peak > 0 && c.weekend_morning > 0 && c.weekend_peak > 0)
+            );
             if (bad.length) {
-              console.error("prices.json has courts without valid prices");
+              console.error("prices.json has courts without valid weekday/weekend prices");
               process.exit(1);
             }
             console.log(`prices.json: fetched_days=${p.fetched_days}, generated_at=${p.generated_at}`);

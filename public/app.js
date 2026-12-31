@@ -80,32 +80,43 @@ function ensureSelection() {
 }
 
 // ---------- Auto start time ----------
-function baseStartMinutes() {
+const hhmmFmt = new Intl.DateTimeFormat("en-GB", { timeZone: CLUB.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const weekdayFmt = new Intl.DateTimeFormat("en-GB", { timeZone: CLUB.timezone, weekday: "short" });
+
+function baseStartDate() {
   const ms = Date.now() - sel.durationMin * 60000;
-  const rounded = Math.round(ms / 1800000) * 1800000;
-  const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: CLUB.timezone, hour: "2-digit", minute: "2-digit", hour12: false });
-  return timeToMin(fmt.format(new Date(rounded)));
+  return new Date(Math.round(ms / 1800000) * 1800000);
+}
+function baseStartMinutes() {
+  return timeToMin(hhmmFmt.format(baseStartDate()));
+}
+function effectiveStartInfo() {
+  const d = new Date(baseStartDate().getTime() + startSteps * 1800000);
+  return { hhmm: hhmmFmt.format(d), weekday: weekdayFmt.format(d) };
 }
 function effectiveStart() {
-  return minToHHMM(baseStartMinutes() + startSteps * 30);
+  return effectiveStartInfo().hhmm;
 }
 
 // ---------- Price (from prices.json + linear transition) ----------
-function rateAt(court, hhmm) {
+function rateAt(court, hhmm, weekday) {
   const p = prices?.courts?.[court.id];
-  const morning = p?.morning ?? 20;
   const peak = p?.peak ?? (court.indoor ? 28 : 24);
+  const weekend = weekday === "Sat" || weekday === "Sun";
+  const morning = weekend ? (p?.weekend_morning ?? peak) : (p?.morning ?? 20);
+  const endRate = weekend ? (p?.weekend_peak ?? peak) : peak;
   const h = timeToMin(hhmm);
   if (h <= MORNING_END) return morning;
-  if (h >= PEAK_START) return peak;
+  if (h >= PEAK_START) return endRate;
   const t = (h - MORNING_END) / (PEAK_START - MORNING_END);
-  return round2(morning + (peak - morning) * t);
+  return round2(morning + (endRate - morning) * t);
 }
 
 function autoPriceEUR() {
   const court = CLUB.courts.find((c) => c.id === sel.courtId);
   if (!court) return null;
-  const rate = rateAt(court, effectiveStart());
+  const start = effectiveStartInfo();
+  const rate = rateAt(court, start.hhmm, start.weekday);
   return round2((rate * sel.durationMin) / 60);
 }
 function currentPriceEUR() {

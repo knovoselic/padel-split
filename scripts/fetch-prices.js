@@ -7,8 +7,11 @@ const fs = require("fs");
 const path = require("path");
 const config = require("../config");
 
-const MORNING_END = "12:00";
-const PEAK_START = "13:30";
+// Sampling windows for the two price tiers. The real weekday switch is around
+// 14:30 local, and Playtomic prorates longer slots that span it; sampling well
+// inside each tier keeps those intermediate rates out of the medians.
+const MORNING_SAMPLE_END = "12:00";
+const PEAK_SAMPLE_START = "15:00";
 const DAYS_TO_FETCH = 9; // today + the next few days (merged for full coverage)
 const ATTEMPTS_PER_DAY = 3;
 const RETRY_DELAY_MS = 2000;
@@ -30,8 +33,9 @@ const HEADERS = {
   "sec-ch-ua-platform": '"Windows"',
 };
 
-const localTimeFmt = new Intl.DateTimeFormat("en-GB", {
+const localPartsFmt = new Intl.DateTimeFormat("en-GB", {
   timeZone: config.timezone,
+  weekday: "short",
   hour: "2-digit",
   minute: "2-digit",
   hourCycle: "h23",
@@ -70,11 +74,16 @@ function datePlus(days) {
 }
 
 // Playtomic returns start_date/start_time in UTC; the app classifies prices by
-// the club's local time.
-function localHHMM(utcDate, utcTime) {
+// the club's local time and distinguishes weekdays from weekends.
+function localSlotParts(utcDate, utcTime) {
   const dt = new Date(`${utcDate}T${utcTime}Z`);
   if (Number.isNaN(dt.getTime())) return null;
-  return localTimeFmt.format(dt);
+  const parts = {};
+  for (const part of localPartsFmt.formatToParts(dt)) parts[part.type] = part.value;
+  return {
+    hhmm: `${parts.hour}:${parts.minute}`,
+    weekday: parts.weekday,
+  };
 }
 
 function sleep(ms) {
@@ -138,9 +147,11 @@ function readExistingPrices() {
 async function main() {
   const existing = readExistingPrices();
 
-  // Collect all slots (per court) across multiple days
-  const buckets = {}; // resource_id -> { morning: [], peak: [] }
-  for (const c of config.courts) buckets[c.id] = { morning: [], peak: [] };
+  // Collect all slots (per court) across multiple days, split by weekday/weekend
+  const buckets = {}; // resource_id -> { morning, peak, weekend_morning, weekend_peak }
+  for (const c of config.courts) {
+    buckets[c.id] = { morning: [], peak: [], weekend_morning: [], weekend_peak: [] };
+  }
 
   let fetched = 0;
   let samples = 0;
@@ -161,13 +172,17 @@ async function main() {
       if (!b) continue;
       const startDate = entry.start_date || date;
       for (const slot of entry.slots || []) {
-        const t = localHHMM(startDate, slot.start_time);
-        if (!t) continue;
+        const local = localSlotParts(startDate, slot.start_time);
+        if (!local) continue;
         const rate = slotRate(slot);
         if (rate == null) continue;
         samples++;
-        if (t <= MORNING_END) b.morning.push(rate);
-        else if (t >= PEAK_START) b.peak.push(rate);
+        const weekend = local.weekday === "Sat" || local.weekday === "Sun";
+        if (local.hhmm <= MORNING_SAMPLE_END) {
+          (weekend ? b.weekend_morning : b.morning).push(rate);
+        } else if (local.hhmm >= PEAK_SAMPLE_START) {
+          (weekend ? b.weekend_peak : b.peak).push(rate);
+        }
       }
     }
   }
@@ -181,20 +196,33 @@ async function main() {
 
   const courts = {};
   for (const c of config.courts) {
-    const b = buckets[c.id] || { morning: [], peak: [] };
+    const b = buckets[c.id] || { morning: [], peak: [], weekend_morning: [], weekend_peak: [] };
     const prev = existing?.courts?.[c.id];
     const morning = median(b.morning) ?? prev?.morning ?? 20;
     const peak = median(b.peak) ?? prev?.peak ?? (c.indoor ? 28 : 24);
+    // Weekends are full price at this club; fall back to peak if no weekend
+    // samples were available in the fetched window.
+    const weekendMorning = median(b.weekend_morning) ?? prev?.weekend_morning ?? peak;
+    const weekendPeak = median(b.weekend_peak) ?? prev?.weekend_peak ?? peak;
     if (b.morning.length === 0 || b.peak.length === 0) {
-      console.warn(`${c.name}: incomplete samples, kept previous/default rates`);
+      console.warn(`${c.name}: incomplete weekday samples, kept previous/default rates`);
+    }
+    if (b.weekend_morning.length === 0 || b.weekend_peak.length === 0) {
+      console.warn(`${c.name}: incomplete weekend samples, using peak rate`);
     }
     courts[c.id] = {
       name: c.name,
       indoor: c.indoor,
       morning: Math.round(morning * 100) / 100,
       peak: Math.round(peak * 100) / 100,
+      weekend_morning: Math.round(weekendMorning * 100) / 100,
+      weekend_peak: Math.round(weekendPeak * 100) / 100,
     };
-    console.log(`${c.name}: morning ${courts[c.id].morning} €/h, peak ${courts[c.id].peak} €/h (${b.morning.length}/${b.peak.length} samples)`);
+    console.log(
+      `${c.name}: weekday morning ${courts[c.id].morning} €/h, peak ${courts[c.id].peak} €/h ` +
+      `(${b.morning.length}/${b.peak.length} samples); weekend ${courts[c.id].weekend_morning}/${courts[c.id].weekend_peak} €/h ` +
+      `(${b.weekend_morning.length}/${b.weekend_peak.length} samples)`
+    );
   }
 
   const out = {
